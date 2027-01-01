@@ -37,7 +37,9 @@ VRAM. The small default is a starting point. Set the chosen model tag in config.
 1. Install Git, Visual Studio C++ build tools with Windows SDK, and Bazel 8.5.
    Run `.\nearby\build.ps1` to build the pinned Nearby source in a temporary
    checkout. The script aligns Abseil across dependencies and allows use of
-   the upstream Connections router. The helper uses P2P_CLUSTER and
+   the upstream Connections router. It uses Windows SDK C++/WinRT headers,
+   disables the optional Intel PIE SDK and supplies a local executor for
+   the missing Windows scheduling dependency. The helper uses P2P_CLUSTER and
    `com.ripple.mesh`, advertises the full 32-hex-character ID, dials discovered
    peers and handles incoming connections. No shared Wi-Fi is required by the
    service. The Windows radio combinations need hardware validation.
@@ -96,6 +98,11 @@ HTTP server. For a separate JVM fixture check, run
 `kotlinc tests/VerifyVectors.kt -include-runtime -d build/vectors.jar`
 and `java -jar build/vectors.jar` with JDK 17+. From the repository root run
 `./gradlew :desktopApp:classes`.
+
+To check native scheduling on Linux, run `nearby/prepare.py` with Python
+from the root of a disposable checkout of the revision in `nearby/build.ps1`.
+The script edits that checkout. Run `bazel test //connections/ripple:executor_test`
+there. The actual transport executable requires the Windows SDK.
 
 On real hardware, first disable Wi-Fi and verify two-way byte transfer and
 out-of-range reconnect. Then check a two-hop question, duplicate arrivals

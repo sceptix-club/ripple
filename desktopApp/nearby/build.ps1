@@ -11,13 +11,9 @@ try {
     if ($LASTEXITCODE) { throw 'Nearby checkout failed' }
     git submodule update --init --recursive
     if ($LASTEXITCODE) { throw 'Nearby submodule checkout failed' }
-    New-Item -ItemType Directory -Force connections/ripple | Out-Null
-    Copy-Item "$PSScriptRoot/BUILD","$PSScriptRoot/helper.cc" connections/ripple
-    # Pin the same Abseil revision across protobuf and gloop.
-    if (!(Select-String -Quiet -Path MODULE.bazel -Pattern "single_version_override.*abseil-cpp")) {
-        Add-Content -Encoding Ascii MODULE.bazel 'single_version_override(module_name="abseil-cpp",version="20260817.0")'
-    }
-    bazel build -c opt --check_visibility=false //connections/ripple:ripple-nearby
+    python "$PSScriptRoot/prepare.py"
+    if ($LASTEXITCODE) { throw 'Nearby preparation failed' }
+    bazel build -c opt --copt=/DGITHUB_BUILD --copt=/DNO_INTEL_PIE --linkopt=windowsapp.lib --check_visibility=false //connections/ripple:ripple-nearby
     if ($LASTEXITCODE) { throw 'Helper build failed' }
     Copy-Item bazel-bin/connections/ripple/ripple-nearby.exe "$PSScriptRoot/.."
 } finally { Pop-Location }
