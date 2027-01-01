@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+*.sqlite*
+*.log*
+*.exe
+local.toml

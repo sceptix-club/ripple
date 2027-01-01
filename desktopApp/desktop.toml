@@ -1,0 +1,23 @@
+# Replace the synthetic trial ID with a provisioned 16-byte PeerID.
+node_id = "00000000000000000000000000000001"
+model = "qwen3:0.6b"
+ollama = "http://127.0.0.1:11434"
+workers = 1
+waiting = 20
+per_sender = 2
+transport = "nearby"
+helper = "ripple-nearby.exe"
+
+[search]
+ddgs = true
+searxng = "http://127.0.0.1:8080"
+
+[ble]
+# Set the three UUIDs agreed with the Android GATT implementation.
+service = ""
+write = ""
+notify = ""
+
+[trial_peers]
+# Map peer IDs to names of environment variables with distinct random 32-byte hex keys.
+# "00000000000000000000000000000002" = "RIPPLE_PHONE_KEY"
