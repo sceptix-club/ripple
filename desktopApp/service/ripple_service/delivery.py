@@ -53,7 +53,11 @@ class Delivery:
                 f.expires,
             )
             ack.encode(now)
-            return s.accept(f.source, f.message, q, ack)
+            job = s.accept(f.source, f.message, q, ack)
+            if job is not None:
+                # A late callback for an older receipt must not drop its replacement.
+                self.cancel(f.source, f.message, Kind.ACK)
+            return job
         if f.kind == Kind.ACK:
             key = (f.source, f.message)
             row = s.rows(
@@ -75,8 +79,19 @@ class Delivery:
                         Kind.DATA,
                     )
                     s.rows(
-                        "UPDATE jobs SET state='done' WHERE sender=? AND reply=?", *key
+                        """UPDATE jobs SET state='done',
+                             question=CASE WHEN history=0 THEN NULL ELSE question END,
+                             answer=CASE WHEN history=0 THEN NULL ELSE answer END
+                             WHERE sender=? AND reply=?""",
+                        *key,
                     )
+
+                self.cancel(*key, Kind.DATA)
+
+    def cancel(self, peer, mid, kind):
+        for attempt, item in list(self.pending.items()):
+            if item[:3] == (peer, mid, kind):
+                del self.pending[attempt]
 
     def dispatch(self, links):
         """Yield (attempt, endpoint, bytes). Call written only on transport success."""
@@ -88,9 +103,8 @@ class Delivery:
             return
         with s.db:
             count, size = s.rows(
-                "SELECT count(*),coalesce(sum(length(payload)+?),0) FROM outbox WHERE kind=?",
+                "SELECT count(*),coalesce(sum(length(payload)+?),0) FROM outbox",
                 ROUTED_HEADER,
-                Kind.DATA,
             ).fetchone()
             for job in s.rows("SELECT * FROM jobs WHERE state='ready' ORDER BY id"):
                 if count >= s.config["outbox_entries"]:
@@ -99,7 +113,11 @@ class Delivery:
                 expires = min(
                     now + MAX_LIFETIME, job["received"] + s.config["retention_s"]
                 )
-                text = format_reply(job["question"], job["answer"], s.config)
+                text = format_reply(
+                    s.storage.read(b"q" + peer + job["mid"], job["question"]),
+                    s.storage.read(b"a" + peer + job["mid"], job["answer"]),
+                    s.config,
+                )
                 payload = self.identity.seal_reply(peer, mid, now, expires, text)
                 if not 1 <= len(payload) <= MAX_PAYLOAD:
                     raise ValueError("sealed size")
@@ -107,7 +125,7 @@ class Delivery:
                 if size > s.config["outbox_bytes"]:
                     break
                 s.rows(
-                    "INSERT INTO outbox(peer,mid,kind,payload,created,expires) VALUES(?,?,?,?,?,?)",
+                    "INSERT INTO outbox(peer,mid,kind,payload,created,expires,unresolved) VALUES(?,?,?,?,?,?,0)",
                     peer,
                     mid,
                     Kind.DATA,
@@ -115,12 +133,7 @@ class Delivery:
                     now,
                     expires,
                 )
-                s.rows(
-                    """UPDATE jobs SET state='sent',
-                     question=CASE WHEN history=0 THEN '' ELSE question END,
-                     answer=CASE WHEN history=0 THEN '' ELSE answer END WHERE id=?""",
-                    job["id"],
-                )
+                s.rows("UPDATE jobs SET state='sent' WHERE id=?", job["id"])
                 count += 1
         busy = {v[:3] for v in self.pending.values()}
         for row in list(
@@ -144,12 +157,35 @@ class Delivery:
                 row["created"],
                 row["expires"],
             ).encode(now)
+            if row["kind"] == Kind.DATA:
+                # A crash or timeout before the callback leaves delivery uncertain.
+                with s.db:
+                    s.rows(
+                        "UPDATE outbox SET unresolved=unresolved+1 WHERE peer=? AND mid=? AND kind=?",
+                        *key,
+                    )
             self.pending[attempt] = (
                 *key,
                 min(now + s.config["write_timeout_s"], row["expires"]),
             )
             for link in links:
                 yield attempt, link, raw
+
+    def failed(self, attempt):
+        """No link wrote this round. Delay resubmission without consuming a send."""
+        item = self.pending.pop(attempt, None)
+        if item is None:
+            return
+        s = self.service
+        now = int(s.clock())
+        with s.db:
+            s.rows(
+                """UPDATE outbox SET due=max(due,?), unresolved=max(0,unresolved-1)
+                   WHERE peer=? AND mid=? AND kind=? AND expires>?""",
+                now + RETRY_DELAYS[0],
+                *item[:3],
+                now,
+            )
 
     def written(self, attempt):
         item = self.pending.pop(attempt, None)
@@ -163,7 +199,7 @@ class Delivery:
                 s.rows("DELETE FROM outbox WHERE peer=? AND mid=? AND kind=?", *key)
             else:
                 s.rows(
-                    """UPDATE outbox SET sends=sends+1,
+                    """UPDATE outbox SET sends=sends+1, unresolved=max(0,unresolved-1),
                   due=?+CASE sends WHEN 0 THEN ? WHEN 1 THEN ? ELSE ? END
                   WHERE peer=? AND mid=? AND kind=? AND expires>?""",
                     now,

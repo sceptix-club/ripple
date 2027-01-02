@@ -50,7 +50,7 @@ F2 controls the Nearby helper, F3 focuses local input, F4 clears the view and Ct
 | runtime.py and delivery.py | Verified-link checks, durable outbox, receipt handling and retries. Requires a real Security adapter before use |
 | windows/ | Locked setup and guarded startup task registration |
 
-State lives in the service state directory by default. CLI and dashboard have separate databases. Conversation text is stored locally in plaintext. Restrict the directory to the operator account. Application logs exclude questions, replies and keys.
+State lives in the service state directory by default. CLI and dashboard have separate databases. Question and answer fields are encrypted with a per-database key. Keep each database and its adjacent .key file together and restrict the directory to the operator account. Application logs exclude questions, replies and keys.
 
 ## Windows steps
 

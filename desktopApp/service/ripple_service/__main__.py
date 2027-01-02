@@ -47,11 +47,8 @@ async def run(args):
         if args.mode == "tui":
             from .dashboard import Dashboard
 
-            service = Service(state / "dashboard.sqlite", config, ai)
-            try:
+            with Service.open(state / "dashboard.sqlite", config, ai) as service:
                 await Dashboard(service, ROOT / config["helper"]).run_async()
-            finally:
-                service.db.close()
             return
         if args.mode == "benchmark":
             await ai.warm()
@@ -70,8 +67,7 @@ async def run(args):
                     flush=True,
                 )
             return
-        service = Service(state / "cli.sqlite", config, ai)
-        try:
+        with Service.open(state / "cli.sqlite", config, ai) as service:
             async with asyncio.TaskGroup() as group:
                 workers = [
                     group.create_task(service.worker())
@@ -96,8 +92,6 @@ async def run(args):
                 finally:
                     for worker in workers:
                         worker.cancel()
-        finally:
-            service.db.close()
     finally:
         await ai.client.aclose()
 

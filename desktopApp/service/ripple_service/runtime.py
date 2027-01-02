@@ -47,9 +47,10 @@ class Endpoint:
         targets.remove(endpoint)
         if success:
             self.delivery.written(attempt)
+        elif not targets:
+            self.delivery.failed(attempt)
         if success or not targets:
             self.rounds.pop(attempt)
-            self.delivery.pending.pop(attempt, None)
 
     async def __call__(self, event):
         endpoint = event["endpoint"]
@@ -57,6 +58,10 @@ class Endpoint:
         now = int(self.delivery.service.clock())
         commands = []
         if kind == "stopped":
+            # A helper crash can lose successful callbacks. Leave those writes
+            # unresolved in SQLite, unlike an explicit transport failure.
+            self.rounds.clear()
+            self.delivery.pending.clear()
             for peer in list(self.links):
                 self.remove(peer)
         elif kind == "disconnected":
@@ -100,7 +105,11 @@ class Endpoint:
                         )
                     )
                 elif frame.kind in (Kind.DATA, Kind.ACK):
-                    self.delivery.receive(event["raw"])
+                    try:
+                        self.delivery.receive(event["raw"])
+                    except ValueError:
+                        # A relay may be forwarding an invalid third-party envelope.
+                        log.warning("dropped invalid envelope")
             except ValueError:
                 log.warning("rejected frame")
                 self.remove(endpoint)
@@ -120,13 +129,10 @@ class Endpoint:
 
 
 async def serve(path, config, ai, command, security: Security):
-    service = Service(path, config, ai)
-    try:
+    with Service.open(path, config, ai) as service:
         handler = Endpoint(service, bytes.fromhex(config["node_id"]), security)
         await ai.warm()
         async with asyncio.TaskGroup() as group:
             for _ in range(config["workers"]):
                 group.create_task(service.worker())
             await supervise(command, handler)
-    finally:
-        service.db.close()
