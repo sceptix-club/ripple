@@ -47,9 +47,10 @@ class Endpoint:
         targets.remove(endpoint)
         if success:
             self.delivery.written(attempt)
+        elif not targets:
+            self.delivery.failed(attempt)
         if success or not targets:
             self.rounds.pop(attempt)
-            self.delivery.pending.pop(attempt, None)
 
     async def __call__(self, event):
         endpoint = event["endpoint"]
@@ -57,6 +58,10 @@ class Endpoint:
         now = int(self.delivery.service.clock())
         commands = []
         if kind == "stopped":
+            # A helper crash can lose successful callbacks. Leave those writes
+            # unresolved in SQLite, unlike an explicit transport failure.
+            self.rounds.clear()
+            self.delivery.pending.clear()
             for peer in list(self.links):
                 self.remove(peer)
         elif kind == "disconnected":

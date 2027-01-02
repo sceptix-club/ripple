@@ -48,11 +48,19 @@ class Service:
           UNIQUE(sender,mid));
         CREATE TABLE IF NOT EXISTS outbox(
           peer BLOB, mid BLOB, kind INTEGER, payload BLOB, created INTEGER, expires INTEGER,
-          sends INTEGER DEFAULT 0, due INTEGER DEFAULT 0, PRIMARY KEY(peer,mid,kind));
+          sends INTEGER DEFAULT 0, due INTEGER DEFAULT 0, unresolved INTEGER DEFAULT 0,
+          PRIMARY KEY(peer,mid,kind));
         """)
         try:
             self.storage = Storage(self.db)
             with self.db:
+                if "unresolved" not in {
+                    row[1] for row in self.rows("PRAGMA table_info(outbox)")
+                }:
+                    # Older entries have no record of callbacks lost during shutdown.
+                    self.rows(
+                        "ALTER TABLE outbox ADD COLUMN unresolved INTEGER DEFAULT 1"
+                    )
                 self.rows("UPDATE jobs SET state='waiting' WHERE state='running'")
         except Exception:
             self.db.close()
@@ -72,8 +80,21 @@ class Service:
             self.rows(
                 "DELETE FROM jobs WHERE received<=?", now - self.config["retention_s"]
             )
+            # Retain the completed job only when every submitted write failed.
+            # F13 requires a fresh message ID for a new envelope after expiry.
             self.rows(
-                """UPDATE jobs SET state='unconfirmed' WHERE state='sent' AND reply IN
+                """UPDATE jobs SET state='ready', reply=randomblob(16)
+                   WHERE state='sent' AND answer IS NOT NULL AND question IS NOT NULL
+                   AND reply IN (SELECT mid FROM outbox WHERE kind=? AND expires<=?
+                                 AND sends=0 AND unresolved=0)""",
+                Kind.DATA,
+                now,
+            )
+            self.rows(
+                """UPDATE jobs SET state='unconfirmed',
+                    question=CASE WHEN history=0 THEN NULL ELSE question END,
+                    answer=CASE WHEN history=0 THEN NULL ELSE answer END
+                    WHERE state='sent' AND reply IN
                     (SELECT mid FROM outbox WHERE kind=? AND expires<=?)""",
                 Kind.DATA,
                 now,
@@ -150,7 +171,9 @@ class Service:
                     self.finish(job, BUSY, False)
             if ack:
                 self.rows(
-                    "INSERT OR REPLACE INTO outbox(peer,mid,kind,payload,created,expires) VALUES(?,?,?,?,?,?)",
+                    """INSERT INTO outbox(peer,mid,kind,payload,created,expires)
+                       VALUES(?,?,?,?,?,?) ON CONFLICT(peer,mid,kind) DO UPDATE SET
+                       payload=excluded.payload,created=excluded.created,expires=excluded.expires""",
                     sender,
                     mid,
                     Kind.ACK,

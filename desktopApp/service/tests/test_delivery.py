@@ -233,3 +233,114 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             1,
         )
         self.assertEqual(self.service.waiting(), 0)
+
+    async def test_failed_round_waits_across_restart_without_spending_send(self):
+        commands = await self.receive()
+        await self.drain()
+        commands += await self.event("tick")
+        self.assertEqual(len(commands), 4)
+        for cmd in commands:
+            self.assertFalse(
+                await self.event("failed", cmd["endpoint"], attempt=cmd["attempt"])
+            )
+        self.assertFalse(await self.receive())
+        self.service.db.close()
+        self.start()
+        self.now = 114
+        self.assertFalse(await self.event("tick"))
+        self.now = 115
+        retried = await self.event("tick")
+        self.assertEqual(len(retried), 4)
+        self.assertFalse(
+            {c["attempt"] for c in commands} & {c["attempt"] for c in retried}
+        )
+        self.assertEqual(
+            self.service.rows("SELECT sum(sends) FROM outbox").fetchone()[0], 0
+        )
+        for cmd in retried:
+            await self.event("written", cmd["endpoint"], attempt=cmd["attempt"])
+        self.assertEqual(
+            tuple(self.service.rows("SELECT sends,due FROM outbox").fetchone()),
+            (1, 130),
+        )
+
+    async def test_partial_failure_does_not_delay_other_link(self):
+        first, second = await self.receive()
+        self.assertFalse(
+            await self.event("failed", first["endpoint"], attempt=first["attempt"])
+        )
+        self.assertFalse(
+            await self.event("written", second["endpoint"], attempt=second["attempt"])
+        )
+        self.assertIsNone(self.service.rows("SELECT 1 FROM outbox").fetchone())
+
+    async def test_all_writes_failed_reseal_after_reconnect(self):
+        self.endpoint.links = {"a"}
+        await self.receive()
+        await self.drain()
+        (cmd,) = await self.event("tick")
+        old = self.unpack(cmd)
+        await self.event("disconnected")
+        self.service.db.close()
+        self.now = 900
+        self.start()
+        self.endpoint.links = {"replacement"}
+        (fresh,) = await self.event("tick")
+        data = self.unpack(fresh)
+        self.assertNotEqual(old.message, data.message)
+        self.assertNotEqual(old.attempt, data.attempt)
+        self.assertEqual((data.created, data.expires), (900, 1500))
+        self.assertEqual(self.security.seal_reply.call_count, 2)
+        self.ai.answer.assert_awaited_once()
+        self.assertEqual(
+            self.service.rows("SELECT count(*) FROM jobs").fetchone()[0], 1
+        )
+        self.now = 86500
+        self.assertFalse(await self.event("tick"))
+        self.assertIsNone(self.service.rows("SELECT 1 FROM jobs").fetchone())
+
+    async def test_lost_callback_does_not_duplicate_a_possibly_written_reply(self):
+        await self.receive()
+        await self.drain()
+        await self.event("tick")
+        self.service.db.close()
+        self.now = 800
+        self.start()
+        self.assertFalse(await self.event("tick"))
+        self.assertEqual(
+            self.service.rows("SELECT state FROM jobs").fetchone()[0], "unconfirmed"
+        )
+
+    async def test_previous_schema_never_reissues_uncertain_reply(self):
+        await self.receive()
+        await self.drain()
+        await self.event("tick")
+        with self.service.db:
+            self.service.rows("ALTER TABLE outbox DROP COLUMN unresolved")
+        self.service.db.close()
+        self.now = 701
+        self.start()
+        self.assertFalse(await self.event("tick"))
+        self.assertEqual(
+            self.service.rows("SELECT state FROM jobs").fetchone()[0], "unconfirmed"
+        )
+
+    async def test_failed_receipt_is_not_renewed(self):
+        self.endpoint.links = {"a"}
+        (cmd,) = await self.receive(replace(QUESTION, expires=105))
+        self.assertFalse(await self.event("failed", attempt=cmd["attempt"]))
+        self.now = 115
+        self.assertFalse(await self.event("tick"))
+        self.assertIsNone(self.service.rows("SELECT 1 FROM outbox").fetchone())
+
+    async def test_helper_crash_does_not_confirm_write_failure(self):
+        await self.receive()
+        await self.drain()
+        await self.event("tick")
+        await self.event("stopped")
+        self.now = 800
+        self.endpoint.links = {"replacement"}
+        self.assertFalse(await self.event("tick"))
+        self.assertEqual(
+            self.service.rows("SELECT state FROM jobs").fetchone()[0], "unconfirmed"
+        )
