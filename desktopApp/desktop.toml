@@ -5,6 +5,8 @@ ollama = "http://127.0.0.1:11434"
 workers = 1
 waiting = 20
 per_sender = 2
+per_minute = 12
+outbox_limit = 2048
 transport = "nearby"
 helper = "ripple-nearby.exe"
 

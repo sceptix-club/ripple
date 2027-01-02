@@ -79,3 +79,57 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["messages"][-1]["content"], "test question")
         self.assertEqual(body["options"], {"num_ctx": 4096, "num_predict": 400})
         self.assertEqual((body["stream"], body["think"], body["keep_alive"]), (False, False, -1))
+
+    async def test_cli_context_offline_fallback_and_reset(self):
+        prompts = []
+
+        async def chat(reader, writer):
+            headers = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                int(h.split(b":")[1])
+                for h in headers.splitlines()
+                if h.lower().startswith(b"content-length:")
+            )
+            prompts.append(json.loads(await reader.readexactly(length))["messages"])
+            writer.write(b'HTTP/1.0 200 OK\r\n\r\n{"message":{"content":"synthetic answer"}}')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(chat, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "offline.toml"
+            config.write_text(
+                f'ollama="http://127.0.0.1:{port}"\nmodel="test"\nworkers=1\nwaiting=20\nper_sender=2\n[search]\nddgs=false\nsearxng=""\n'
+            )
+
+            async def ask(question):
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "ripple",
+                    "--state",
+                    directory,
+                    "--config",
+                    str(config),
+                    "--ask",
+                    question,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out, err = await asyncio.wait_for(process.communicate(), 10)
+                self.assertEqual(process.returncode, 0, err)
+                return out.decode().strip()
+
+            async with server:
+                self.assertEqual(await ask("synthetic question"), "synthetic answer")
+                self.assertEqual(await ask("/web another"), "(no web access) synthetic answer")
+                self.assertEqual(prompts[-1][1]["content"], "synthetic question")
+                self.assertEqual(await ask("/reset"), "Context cleared.")
+                self.assertEqual(await ask("follow up"), "synthetic answer")
+                self.assertEqual(len(prompts[-1]), 2)
+            for path in (root / "desktop.sqlite", root / "desktop.log"):
+                self.assertNotIn(b"synthetic", path.read_bytes())

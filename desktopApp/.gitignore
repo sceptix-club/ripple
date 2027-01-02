@@ -4,3 +4,7 @@ __pycache__/
 *.log*
 *.exe
 local.toml
+state/
+*.key
+*.dpapi
+*.dpapi.new

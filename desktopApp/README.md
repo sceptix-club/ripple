@@ -24,8 +24,8 @@ Use the same working directory for each follow-up. The CLI has a separate histor
 Keep the Ollama URL on loopback. Plain chat runs locally. Only explicit `/web`
 queries go to search providers. DDGS runs first, followed by the configured
 SearXNG server (enable JSON responses there). An empty provider URL disables
-SearXNG. Results expire after ten minutes. Each provider has a ten-second
-deadline. Status uses a two-second TCP reachability probe to 1.1.1.1 port 443,
+SearXNG. Results expire after ten minutes. Search has a ten-second deadline. When both providers are enabled,
+DDGS has six seconds before fallback. Status uses a two-second TCP reachability probe to 1.1.1.1 port 443,
 which can report offline on restricted networks.
 
 Use `python -m ripple --config local.toml --benchmark` for each candidate model
@@ -49,7 +49,8 @@ VRAM. The small default is a starting point. Set the chosen model tag in config.
    hex secret. Provision each pair privately on both ends. Never use fixture
    keys. Keep state and keys together. Rotate trial keys before restoring or
    deleting the database, moving hosts or restarting a trial after 24 hours.
-3. Start `python -m ripple --config local.toml --trial`. Empty peer configuration
+3. Validate with `python -m ripple --config local.toml --check`, then start
+   `python -m ripple --config local.toml --trial`. Empty peer configuration
    fails closed. Run one service per state directory. SQLite stores questions,
    replies and counters locally, so restrict access. Rows for questions,
    history, deduplication and pending delivery expire after 24 hours. The
@@ -78,12 +79,64 @@ agreed certificate, Noise session, Nearby verification and receipt contracts
 before deployment. The current Android app can't negotiate this trial on
 its own. Android's AI contact must use the enrolled desktop PeerID.
 
+## Handoff for the person merging the team branches
+
+The desktop application boundary is local Python code in `ripple/service.py`.
+The integration test `test_merger_handoff_without_trial_keys` uses it without
+the experimental codec. No external plaintext listener is exposed.
+
+1. In the final app wiring, create `Service(config, db, Assistant(config))`
+   with a dedicated SQLite connection on the asyncio thread. Run
+   `service.run()` as a supervised task. Keep the trial database separate.
+2. After Security verifies and decrypts a message for this node, call
+   `service.accept(sender_id, DATA, message_id, utf8_bytes)`. Both IDs
+   are 16 bytes. Only a true result authorizes a receipt from Mesh.
+   Duplicates return true without scheduling another generation.
+3. Read `service.pending_replies()` on startup, on reconnect and as new
+   work completes. Each reply has a destination, stable message ID, UTF-8
+   body and Unix expiry. Seal the body with Security and submit to Mesh.
+   Keep the original message ID on retries and let Mesh manage wire attempts.
+4. Only after an authenticated receipt from the destination, call
+   `service.accept(destination, ACK, message_id, b"")`. Queue acceptance
+   and link transfer success do not constitute delivery.
+
+The final adapter between Kotlin and Python depends on the merged services.
+Do not deploy `--trial` as the production identity layer. Check the peer ID,
+authenticated header fields, handshake, receipt format and expiry semantics
+against the final Mesh and Security contracts before enabling student traffic.
+
+## Data and overload behavior
+
+SQLite message bodies use AES-GCM with a separate local key. Windows uses
+user-scoped DPAPI for that key. Unix development hosts use a mode-0600 file.
+Peer IDs, counters, timestamps and delivery metadata remain visible locally.
+Existing plaintext rows are migrated at startup. Protect historical backups
+separately. Preserve `content.key` with the database and the service account.
+Use a dedicated state directory with restricted permissions. One background
+consumer holds an OS lock. The CLI shares no peer conversation context.
+
+The queue defaults to 20 waiting jobs, two unfinished jobs per sender and
+one model worker. At those limits the sender gets a busy reply. Separate
+admission limits default to 12 new requests per sender per minute and
+2,048 pending delivery slots, including space reserved for future answers.
+At either hard limit, admission is refused without an ACK so a sender can
+retry. Tune `per_minute` and `outbox_limit` using the club's traffic tests.
+Trial ACKs occupy a slot for up to 24 hours. The integrated app owns its
+receipts independently. The trial retries pending replies after 15, 30 and
+60 second intervals and replays in batches on reconnect. A crash during
+inference can repeat computation, but the final reply and job removal commit
+together. History retains up to six exchanges for at most 24 hours.
+
 ## Boot and recovery on Windows
 
 Use an administrator-controlled installation directory readable by Local
 Service. Provide that account with access to the Python environment, Ollama
-executable, preloaded model directory (`OLLAMA_MODELS`) and synthetic trial
-variables. Avoid running a second Ollama server on the same port. From an
+executable and preloaded model directory (`OLLAMA_MODELS`). Set the trial
+variables only in the installer's PowerShell process. The installer checks
+the config and writes a machine-scope DPAPI blob under the restricted
+`%ProgramData%\RippleTrial` directory so Local Service can read it. The
+directory ACL is essential because machine-scope DPAPI alone does not
+isolate users. Clear the temporary variables when finished. Avoid running a second Ollama server on the same port. From an
 elevated PowerShell run `.\install.ps1 -Ollama 'C:\path\to\ollama.exe'`.
 This registers two startup tasks, enables the Bluetooth service and disables
 AC standby. Turn the Bluetooth radio on in Settings. Reboot and check both

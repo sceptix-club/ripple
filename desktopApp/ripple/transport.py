@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import time
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -28,6 +29,9 @@ async def nearby(config, service):
                     "endpoint": endpoint,
                     "packet": base64.b64encode(packet).decode(),
                 }
+                if stream.is_closing() or stream.transport.get_write_buffer_size() >= 256 * 1024:
+                    stream.close()
+                    return
                 stream.write(json.dumps(line).encode() + b"\n")
 
             def disconnect(endpoint, stream=process.stdin):
@@ -56,14 +60,15 @@ async def nearby(config, service):
                     service.disconnected(endpoint)
                 elif packet:
                     service.receive(endpoint, packet)
-                await process.stdin.drain()
+                await asyncio.wait_for(process.stdin.drain(), 10)
         except (OSError, ValueError) as exc:
             logging.getLogger(__name__).warning("helper error %s", type(exc).__name__)
         finally:
             for endpoint in list(service.links):
                 service.disconnected(endpoint)
             if process and process.returncode is None:
-                process.kill()
+                with suppress(ProcessLookupError):
+                    process.kill()
                 await process.wait()
         if time.monotonic() - started > 30:
             delay = 1
@@ -112,7 +117,18 @@ async def ble(options, service):
     if not all(options.get(key) for key in ("service", "write", "notify")):
         raise ValueError("Configure the agreed BLE UUIDs")
     writers = {}
-    service.send = lambda endpoint, packet: writers[endpoint].put_nowait(packet)
+
+    def send(endpoint, packet):
+        queue = writers.get(endpoint)
+        if queue is None:
+            return
+        if queue.full():
+            # Reconnect to replay durable entries instead of growing RAM indefinitely.
+            service.disconnected(endpoint)
+            return
+        queue.put_nowait(packet)
+
+    service.send = send
 
     async def link(device):
         endpoint = device.address
@@ -125,7 +141,7 @@ async def ble(options, service):
 
         try:
             async with BleakClient(device) as client:
-                writers[endpoint] = asyncio.Queue()
+                writers[endpoint] = asyncio.Queue(maxsize=32)
                 await client.start_notify(options["notify"], receive)
                 service.connected(endpoint)
                 while client.is_connected and endpoint in service.links:
@@ -134,7 +150,9 @@ async def ble(options, service):
                     except TimeoutError:
                         continue
                     for chunk in chunks(packet, min(174, client.mtu_size - 9)):
-                        await client.write_gatt_char(options["write"], chunk, response=True)
+                        await asyncio.wait_for(
+                            client.write_gatt_char(options["write"], chunk, response=True), 10
+                        )
         except (BleakError, OSError, ValueError, RuntimeError) as exc:
             logging.getLogger(__name__).warning("BLE link failed %s", type(exc).__name__)
         finally:
@@ -144,8 +162,13 @@ async def ble(options, service):
     tasks = {}
     async with asyncio.TaskGroup() as group:
         while True:
-            devices = await BleakScanner.discover(timeout=5, service_uuids=[options["service"]])
+            try:
+                devices = await BleakScanner.discover(timeout=5, service_uuids=[options["service"]])
+            except (BleakError, OSError) as exc:
+                logging.getLogger(__name__).warning("BLE scan failed %s", type(exc).__name__)
+                await asyncio.sleep(5)
+                continue
             tasks = {k: v for k, v in tasks.items() if not v.done()}
             for device in devices:
-                if device.address not in tasks:
+                if device.address not in tasks and len(tasks) < 16:
                     tasks[device.address] = group.create_task(link(device))

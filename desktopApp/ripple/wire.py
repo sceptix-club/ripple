@@ -16,7 +16,7 @@ CONTROL = struct.Struct(">IBB")
 
 def peer_id(value):
     raw = bytes.fromhex(value)
-    if len(raw) != 16:
+    if len(raw) != 16 or raw.hex() != value:
         raise ValueError("Expected a 16-byte PeerID")
     return raw
 
@@ -71,6 +71,12 @@ class TrialCodec:
         return header + counter + cipher.encrypt(bytes(4) + counter, data, header[4:-1])
 
     def decode(self, packet, now=None):
+        with self.db:
+            return self.decode_in_transaction(packet, now)
+
+    def decode_in_transaction(self, packet, now=None):
+        """Caller commits replay state together with durable delivery."""
+
         now = int(time.time()) if now is None else now
         if not HEADER.size + 24 <= len(packet) <= 8196:
             return None
@@ -108,8 +114,7 @@ class TrialCodec:
         if high - n >= 64 or mask & (1 << (high - n)):
             return None
         mask |= 1 << (high - n)
-        with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO counters VALUES (?,?,?)", (ident, high, mask.to_bytes(8))
-            )
+        self.db.execute(
+            "INSERT OR REPLACE INTO counters VALUES (?,?,?)", (ident, high, mask.to_bytes(8))
+        )
         return src, kind, mid, data

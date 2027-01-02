@@ -110,8 +110,13 @@ class Desktop(unittest.IsolatedAsyncioTestCase):
             self.service.accept(os.urandom(16), DATA, MID, b"hi")
         self.assertEqual(self.service.queue.qsize(), 20)
         self.assertEqual(
-            self.db.execute("SELECT data FROM outbox WHERE kind=6").fetchall(),
-            [(b"Re: hi\nBusy, try again later",)] * 2,
+            [
+                self.service.store.open(b"reply" + peer + mid, data)
+                for peer, mid, data in self.db.execute(
+                    "SELECT peer,mid,data FROM outbox WHERE kind=6"
+                )
+            ],
+            [b"Re: hi\nBusy, try again later"] * 2,
         )
 
     async def test_context(self):
@@ -128,9 +133,8 @@ class Desktop(unittest.IsolatedAsyncioTestCase):
             s.accept(PHONE, DATA, MID, b"/status")
             await self.drain()
         self.assertEqual(self.ai.chat.await_count, 8)
-        self.assertIn(
-            b"offline", self.db.execute("SELECT data FROM outbox ORDER BY rowid DESC").fetchone()[0]
-        )
+        mid, data = self.db.execute("SELECT mid,data FROM outbox ORDER BY rowid DESC").fetchone()
+        self.assertIn(b"offline", s.store.open(b"reply" + PHONE + mid, data))
 
     async def test_search(self):
         search = Search({"ddgs": True, "searxng": "local"})
