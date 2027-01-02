@@ -4,14 +4,14 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from cryptography.exceptions import InvalidTag
 
 from ripple.assistant import Assistant, messages
 from ripple.config import validate
 from ripple.service import Service
-from ripple.wire import ACK, DATA, TrialCodec
+from ripple.wire import ACK, DATA, HEADER, TrialCodec
 
 PC = bytes([1]) * 16
 PHONE = bytes([2]) * 16
@@ -87,9 +87,54 @@ class Durability(unittest.TestCase):
             self.assertEqual(self.file.with_name("content.key").stat().st_mode & 0o777, 0o600)
 
     def test_wrong_storage_key_fails_closed(self):
-        self.file.with_name("content.key").rename(self.file.with_name("backup.key"))
+        key_path = self.file.with_name("content.key")
+        other = self.file.parent / "other"
+        other.mkdir()
+        from ripple.storage import storage_key
+
+        storage_key(other, create=True)
+        key_path.write_bytes((other / "content.key").read_bytes())
         with self.assertRaises(InvalidTag):
             self.restart()
+
+    def test_missing_key_does_not_generate_a_replacement(self):
+        key_path = self.file.with_name("content.key")
+        backup = self.file.with_name("backup.key")
+        self.deliver(self.phone.encode(PC, DATA, MID, b"original"))
+        key_path.rename(backup)
+        with self.assertRaises(FileNotFoundError):
+            self.restart()
+        self.assertFalse(key_path.exists())
+        backup.rename(key_path)
+        self.restart()
+        self.assertEqual(self.service.queue.qsize(), 1)
+
+    def test_ack_deadline_survives_reconnect_and_restart(self):
+        with patch("time.time", return_value=1590):
+            self.deliver(self.phone.encode(PC, DATA, MID, b"question", now=1000))
+            self.assertEqual(HEADER.unpack_from(self.sent[-1])[-2], 1600)
+            self.restart()
+            self.service.replays["a"] = [(PHONE, ACK, MID)]
+            self.service.replay("a")
+            self.assertEqual(len(self.sent), 2)
+            self.assertEqual(HEADER.unpack_from(self.sent[-1])[-2], 1600)
+        with patch("time.time", return_value=1600):
+            self.service.replays["a"] = [(PHONE, ACK, MID)]
+            self.service.replay("a")
+            self.assertEqual(len(self.sent), 2)
+            self.service.expire()
+            self.assertEqual(self.db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
+            self.deliver(self.phone.encode(PC, DATA, MID, b"question"))
+            self.assertEqual(self.phone.decode(self.sent[-1]), (PC, ACK, MID, b""))
+            self.assertEqual(self.service.queue.qsize(), 1)
+
+    def test_upgrade_discards_only_legacy_receipts_without_deadlines(self):
+        self.deliver(self.phone.encode(PC, DATA, MID, b"question"))
+        asyncio.run(self.service.process(*self.service.queue.get_nowait()))
+        self.db.execute("ALTER TABLE outbox DROP COLUMN deadline")
+        self.restart()
+        self.assertEqual(self.db.execute("SELECT kind FROM outbox").fetchall(), [(DATA,)])
+        self.assertEqual(len(list(self.service.pending_replies())), 1)
 
     def test_migrate_old_database(self):
         self.db.execute("DROP TABLE protection")
@@ -103,7 +148,7 @@ class Durability(unittest.TestCase):
                 (PHONE, "prior question", "older answer"),
             )
             self.db.execute(
-                "INSERT INTO outbox VALUES(?,?,?, ?,CAST(strftime('%s','now') AS INTEGER))",
+                "INSERT INTO outbox(peer,kind,mid,data,at) VALUES(?,?,?, ?,CAST(strftime('%s','now') AS INTEGER))",
                 (PHONE, DATA, MID, b"older answer"),
             )
         self.restart()

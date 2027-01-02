@@ -65,8 +65,9 @@ VRAM. The small default is a starting point. Set the chosen model tag in config.
 
 Use Mesh F6 big-endian DATA/ACK frames. Start with four hops, sending three
 remaining on the first link. Each reconnect creates a fresh transmission with
-a new attempt ID, counter and ten-minute lifetime for an unexpired logical
-outbox record. ACKs echo the message ID. Only the addressed peer can clear
+a new attempt ID and counter for each pending reply. A wire transmission
+lasts at most ten minutes. An ACK echoes the message ID and expires no later
+than its incoming DATA packet, including after a restart. Only the addressed peer can clear
 a reply. The desktop never forwards traffic.
 
 For trial interoperability see `ripple/wire.py`, `tests/vectors.json` and
@@ -112,16 +113,22 @@ user-scoped DPAPI for that key. Unix development hosts use a mode-0600 file.
 Peer IDs, counters, timestamps and delivery metadata remain visible locally.
 Existing plaintext rows are migrated at startup. Protect historical backups
 separately. Preserve `content.key` with the database and the service account.
+If that key goes missing, restore the original before restarting. An existing
+encrypted database cannot be recovered by generating a new key.
 Use a dedicated state directory with restricted permissions. One background
 consumer holds an OS lock. The CLI shares no peer conversation context.
 
 The queue defaults to 20 waiting jobs, two unfinished jobs per sender and
-one model worker. At those limits the sender gets a busy reply. Separate
+one model worker. With multiple workers, follow-ups from a sender wait for
+their previous answer while other senders can proceed. At the queue limits
+the sender gets a busy reply. Separate
 admission limits default to 12 new requests per sender per minute and
 2,048 pending delivery slots, including space reserved for future answers.
 At either hard limit, admission is refused without an ACK so a sender can
 retry. Tune `per_minute` and `outbox_limit` using the club's traffic tests.
-Trial ACKs occupy a slot for up to 24 hours. The integrated app owns its
+Trial ACKs release their slots at the original packet deadline. Upgrading
+discards legacy ACKs that lack a verifiable deadline and preserves pending
+answers. Deduplication still lasts 24 hours. The integrated app owns its
 receipts independently. The trial retries pending replies after 15, 30 and
 60 second intervals and replays in batches on reconnect. A crash during
 inference can repeat computation, but the final reply and job removal commit

@@ -3,7 +3,6 @@ import hmac
 import logging
 import os
 import time
-from collections import defaultdict
 from dataclasses import dataclass
 
 from .assistant import online
@@ -37,7 +36,7 @@ class Service:
         self.close_link = None
         self.queue = asyncio.Queue()
         self.status = asyncio.Queue()
-        self.locks = defaultdict(asyncio.Lock)
+        self.inflight = {}
         limits(config)
         self.store = Storage(db)
         self.replays = {}
@@ -86,6 +85,7 @@ class Service:
             for table in ("seen", "history", "outbox", "jobs"):
                 self.db.execute(f"DELETE FROM {table} WHERE at<=?", (time.time() - DAY,))
 
+            self.db.execute("DELETE FROM outbox WHERE kind=? AND deadline<=?", (ACK, time.time()))
             self.db.execute("""DELETE FROM retries WHERE NOT EXISTS
                 (SELECT 1 FROM outbox WHERE peer=retries.peer AND kind=6 AND mid=retries.mid)""")
 
@@ -159,22 +159,25 @@ class Service:
             if endpoint not in self.active:
                 break
             row = self.db.execute(
-                """SELECT data FROM outbox
+                """SELECT data,deadline FROM outbox
                 WHERE peer=? AND kind=? AND mid=? AND at>?""",
                 (peer, kind, mid, time.time() - DAY),
             ).fetchone()
             if row:
-                self.broadcast(peer, kind, mid, row[0], endpoints=[endpoint])
+                self.broadcast(peer, kind, mid, *row, endpoints=[endpoint])
         del pending[:8]
         if not pending:
             self.replays.pop(endpoint, None)
 
-    def broadcast(self, peer, kind, mid, data, endpoints=None):
+    def broadcast(self, peer, kind, mid, data, deadline=None, *, endpoints=None):
         if self.codec is None or not self.active or peer not in self.codec.keys:
             return
         if kind == DATA:
             data = self.store.open(b"reply" + peer + mid, data)
-        packet = self.codec.encode(peer, kind, mid, data)
+        now = int(time.time())
+        if kind == ACK and (deadline is None or deadline <= now):
+            return
+        packet = self.codec.encode(peer, kind, mid, data, now, deadline=deadline)
         for endpoint in endpoints or list(self.active):
             self.send(endpoint, packet)
 
@@ -182,7 +185,9 @@ class Service:
         mid = os.urandom(16)
         sealed = self.store.seal(b"reply" + peer + mid, reply_text(question, answer).encode())
         row = peer, DATA, mid, sealed
-        self.db.execute("INSERT INTO outbox VALUES (?,?,?,?,?)", (*row, time.time()))
+        self.db.execute(
+            "INSERT INTO outbox(peer,kind,mid,data,at) VALUES (?,?,?,?,?)", (*row, time.time())
+        )
         if self.codec is not None:
             self.db.execute("INSERT INTO retries VALUES (?,?,0,?)", (peer, mid, time.time() + 15))
         return row
@@ -215,7 +220,7 @@ class Service:
             self.dispatch(result)
         return result is not None
 
-    def admit(self, peer, kind, mid, data):
+    def admit(self, peer, kind, mid, data, deadline=None):
         if len(peer) != 16 or len(mid) != 16 or (kind == ACK and data):
             return None
         now = time.time()
@@ -233,10 +238,20 @@ class Service:
             return None
         if not question:
             return None
-        ack = peer, ACK, mid, b""
+        if deadline is None:
+            deadline = int(now) + 600
+        if deadline <= now:
+            return None
+        ack = peer, ACK, mid, b"", deadline
         if self.db.execute(
             "SELECT 1 FROM seen WHERE peer=? AND mid=? AND at>?", (peer, mid, now - DAY)
         ).fetchone():
+            if self.codec is not None:
+                # A new transmission can refresh an existing receipt without a second job.
+                self.db.execute(
+                    "UPDATE outbox SET deadline=max(deadline,?) WHERE peer=? AND kind=? AND mid=?",
+                    (deadline, peer, ACK, mid),
+                )
             return ack, None, None
         recent = self.db.execute(
             "SELECT count(*) FROM seen WHERE peer=? AND at>?", (peer, now - 60)
@@ -252,14 +267,17 @@ class Service:
         self.db.execute("INSERT OR REPLACE INTO seen VALUES (?,?,?)", (peer, mid, now))
         # With app-managed delivery, Mesh owns the receipt after accept() returns True.
         if self.codec is not None:
-            self.db.execute("INSERT OR REPLACE INTO outbox VALUES (?,?,?,?,?)", (*ack, now))
+            self.db.execute(
+                "INSERT OR REPLACE INTO outbox(peer,kind,mid,data,deadline,at) VALUES (?,?,?,?,?,?)",
+                (*ack, now),
+            )
         count = self.db.execute("SELECT count(*) FROM jobs WHERE peer=?", (peer,)).fetchone()[0]
         if question == "/reset":
             self.db.execute("DELETE FROM history WHERE peer=?", (peer,))
             self.db.execute("UPDATE jobs SET remember=0 WHERE peer=?", (peer,))
             return ack, self.save_reply(peer, question, "Context cleared."), None
         if (
-            self.queue.qsize() + self.status.qsize() >= self.config["waiting"]
+            self.waiting() + self.status.qsize() >= self.config["waiting"]
             or count >= self.config["per_sender"]
         ):
             return ack, self.save_reply(peer, question, BUSY), None
@@ -292,13 +310,23 @@ class Service:
             finally:
                 self.status.task_done()
 
+    def waiting(self):
+        return self.queue.qsize() + sum(len(held) for held in self.inflight.values())
+
     async def worker(self):
         while True:
             peer, mid = await self.queue.get()
+            if peer in self.inflight:
+                # Keep same-sender follow-ups ordered without tying up a model worker.
+                self.inflight[peer].append(mid)
+                continue
+            self.inflight[peer] = []
             try:
-                async with self.locks[peer]:
-                    await self.process(peer, mid)
+                await self.process(peer, mid)
             finally:
+                for held in self.inflight.pop(peer):
+                    self.queue.put_nowait((peer, held))
+                    self.queue.task_done()
                 self.queue.task_done()
 
     async def process(self, peer, mid):
@@ -312,7 +340,7 @@ class Service:
         question = self.store.open(b"job" + peer + mid, row[0]).decode()
         if question == "/status":
             state = "online" if await asyncio.to_thread(online) else "offline"
-            answer = f"Queue length {self.queue.qsize()}, internet {state}."
+            answer = f"Queue length {self.waiting()}, internet {state}."
         else:
             answer = await self.assistant.answer(question, self.history(peer))
         with self.db:

@@ -27,9 +27,9 @@ def instance_lock(directory):
         yield
 
 
-def storage_key(directory):
+def storage_key(directory, *, create):
     path = directory / "content.key"
-    if not path.exists():
+    if not path.exists() and create:
         key = AESGCM.generate_key(bit_length=256)
         if os.name == "nt":
             import win32crypt
@@ -58,7 +58,13 @@ class Storage:
         db.execute("PRAGMA secure_delete=ON")
         filename = db.execute("PRAGMA database_list").fetchone()[2]
         if filename:
-            key = storage_key(Path(filename).parent)
+            protected = (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='protection'"
+                ).fetchone()
+                and db.execute("SELECT 1 FROM protection").fetchone()
+            )
+            key = storage_key(Path(filename).parent, create=not protected)
         else:
             # In-memory databases are scoped to a single connection.
             db.execute("CREATE TEMP TABLE IF NOT EXISTS memory_key(key BLOB)")
@@ -92,6 +98,10 @@ class Storage:
         db = self.db
         with db:
             db.execute("BEGIN IMMEDIATE")
+            if "deadline" not in {r[1] for r in db.execute("PRAGMA table_info(outbox)")}:
+                db.execute("ALTER TABLE outbox ADD COLUMN deadline INTEGER")
+                # Legacy ACKs have no verified DATA deadline. Never renew those receipts.
+                db.execute("DELETE FROM outbox WHERE kind=7")
             check = db.execute("SELECT check_value FROM protection").fetchone()
             if check:
                 self.open(b"key-check", check[0])

@@ -50,14 +50,15 @@ class TrialCodec:
         key = hmac.digest(self.keys[peer], b"ripple-trial" + sender + recipient, "sha256")
         return hashlib.sha256(key).digest(), ChaCha20Poly1305(key)
 
-    def encode(self, peer, kind, mid, data, now=None):
+    def encode(self, peer, kind, mid, data, now=None, *, deadline=None):
         now = int(time.time()) if now is None else now
+        end = now + 600 if deadline is None else min(now + 600, int(deadline))
+        if end <= now:
+            raise ValueError("Expired frame")
         size = HEADER.size + 24 + len(data)
         if size > 8196 or len(mid) != 16 or kind not in (DATA, ACK):
             raise ValueError("Invalid frame")
-        header = HEADER.pack(
-            size - 4, 1, kind, self.local, peer, mid, os.urandom(16), now, now + 600, 3
-        )
+        header = HEADER.pack(size - 4, 1, kind, self.local, peer, mid, os.urandom(16), now, end, 3)
         ident, cipher = self.cipher(peer, self.local, peer)
         with self.db:
             n = self.db.execute(
@@ -72,7 +73,8 @@ class TrialCodec:
 
     def decode(self, packet, now=None):
         with self.db:
-            return self.decode_in_transaction(packet, now)
+            decoded = self.decode_in_transaction(packet, now)
+            return decoded[:4] if decoded else None
 
     def decode_in_transaction(self, packet, now=None):
         """Caller commits replay state together with durable delivery."""
@@ -117,4 +119,4 @@ class TrialCodec:
         self.db.execute(
             "INSERT OR REPLACE INTO counters VALUES (?,?,?)", (ident, high, mask.to_bytes(8))
         )
-        return src, kind, mid, data
+        return src, kind, mid, data, end

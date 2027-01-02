@@ -248,3 +248,78 @@ class Desktop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.history(PHONE), [])
         s.accept(PHONE, DATA, MID, b"new")
         self.assertEqual(s.queue.qsize(), 1)
+
+    async def test_follow_up_does_not_block_other_senders(self):
+        s = self.service
+        started = []
+        other_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def answer(question, history):
+            started.append(question)
+            if question == "first":
+                await release.wait()
+            elif question == "other":
+                other_started.set()
+            else:
+                self.assertEqual(history, [("first", "answer")])
+            return "answer"
+
+        self.ai.answer = answer
+        for peer, message in [(PHONE, b"first"), (PHONE, b"second"), (OTHER, b"other")]:
+            s.accept(peer, DATA, os.urandom(16), message)
+        tasks = [asyncio.create_task(s.worker()) for _ in range(2)]
+        try:
+            await asyncio.wait_for(other_started.wait(), 1)
+            self.assertEqual(started, ["first", "other"])
+            self.assertEqual(s.waiting(), 1)
+            release.set()
+            await asyncio.wait_for(s.queue.join(), 1)
+            self.assertEqual(started, ["first", "other", "second"])
+            self.assertEqual(s.inflight, {})
+            self.assertEqual(s.history(PHONE), [("first", "answer"), ("second", "answer")])
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_concurrent_duplicate_bursts_and_rate_limit(self):
+
+        generated = []
+
+        async def answer(question, history):
+            generated.append((question, [q for q, _ in history]))
+            await asyncio.sleep(0)
+            return "done"
+
+        self.ai.answer = answer
+        s = Service(CONFIG | {"workers": 4}, self.db, self.ai)
+        workers = [asyncio.create_task(s.worker()) for _ in range(4)]
+        expected = {}
+        try:
+            for batch in range(10):
+                for sender in range(10):
+                    peer = sender.to_bytes(16, "big")
+                    for index in range(2 * batch, 2 * batch + 2):
+                        mid = os.urandom(16)
+                        question = f"{sender} {index}"
+                        for _ in range(3):
+                            accepted = s.accept(peer, DATA, mid, question.encode())
+                            self.assertEqual(accepted, index < 12)
+                        if index < 12:
+                            expected[question] = [
+                                f"{sender} {i}" for i in range(max(0, index - 6), index)
+                            ]
+                await asyncio.wait_for(s.queue.join(), 5)
+                replies = list(s.pending_replies())
+                self.assertEqual(len(replies), 20 if batch < 6 else 0)
+                for reply in replies:
+                    self.assertTrue(s.accept(reply.destination, ACK, reply.message_id, b""))
+            self.assertEqual(len(generated), 120)
+            self.assertEqual(dict(generated), expected)
+            self.assertEqual(list(s.pending_replies()), [])
+            self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+        finally:
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
