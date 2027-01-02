@@ -1,0 +1,21 @@
+Screen { background: #0a121e; color: #dbe8f5; }
+#brand { height: 1; background: #183047; color: #64e5c1; text-style: bold; padding: 0 1; }
+#metrics {height: 4;}
+.metric, #phones, #events, #answer {border: round #31516a; border-title-color: #94abc2; padding: 0 1;}
+.metric {width: 1fr; height: 4; color: #dbe8f5;}
+#middle {height: 3fr; min-height: 5;}
+#phones {width: 2fr;}
+#events {width: 3fr; background: #0a121e;}
+#answer {height: 2fr; min-height: 3; border-title-color: #64e5c1;}
+#query {height: 3; border: round #31516a; background: #101c2b;}
+#query:focus {border: round #64e5c1;}
+#phones:focus, #events:focus, #answer:focus {border: round #64e5c1;}
+#phones > DataTable {height: 1fr; background: #0a121e;}
+DataTable > .datatable--header {background: #183047; color: #94abc2;}
+#empty {color: #94abc2; height: auto;}
+Verification {align: center middle; background: #030912 80%;}
+#dialog {width: 45; max-width: 95%; height: 9; padding: 1 2; border: round #64e5c1; background: #101c2b;}
+.small #middle {layout: vertical; height: 1fr; min-height: 10;}
+.small #phones, .small #events {width: 100%; height: 1fr;}
+.small .metric {padding: 0;}
+.small #answer {height: 4;}

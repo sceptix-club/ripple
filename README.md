@@ -1,35 +1,33 @@
-This is a Kotlin Multiplatform project targeting Android, Desktop (JVM).
+# Ripple
 
-* [/shared](./shared/src) is for code that will be shared across your Compose Multiplatform applications.
-  It contains several subfolders:
-  - [commonMain](./shared/src/commonMain/kotlin) is for code that’s common for all targets.
-  - Other folders are for Kotlin code that will be compiled for only the platform indicated in the folder name.
-    For example, if you want to use Apple’s CoreCrypto for the iOS part of your Kotlin app,
-    the [iosMain](./shared/src/iosMain/kotlin) folder would be the right place for such calls.
-    Similarly, if you want to edit the Desktop (JVM) specific part, the [jvmMain](./shared/src/jvmMain/kotlin)
-    folder is the appropriate location.
+Ripple is an offline-first messaging project for Android and Windows. Phones are designed to exchange messages directly or through other phones. A Windows peer can offer local AI through Ollama and optional web search. Ordinary messaging must work without the PC or internet.
 
-### Running the apps
+## Mesh and desktop integration
 
-Use the run configurations provided by the run widget in your IDE's toolbar. You can also use these commands and options:
+Start with [integration progress](PROGRESS.md) for the merge history, verified builds and remaining work. The [Nearby guide](mesh/INTEGRATE_NEARBY.md) follows one message from the sender to the recipient and back. The [desktop handoff](desktopApp/PROGRESS.md) explains the Python service and the two Windows helpers.
 
-- Android app: `./gradlew :androidApp:assembleDebug`
-- Desktop app:
-  - Hot reload: `./gradlew :desktopApp:hotRun --auto`
-  - Standard run: `./gradlew :desktopApp:run`
+The Android debug app simulates mesh delivery. Use the separate [F13 trial](mesh/docs/f13.md#running-the-direct-nearby-trial) for a physical Nearby probe. Phone-to-desktop AI remains disabled.
 
-### Running tests
+## Running the apps
 
-Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:
+Use the Android Studio run configurations or run these tasks from the repository root.
 
-- Android tests: `./gradlew :shared:testAndroidHostTest`
-- Desktop tests: `./gradlew :shared:jvmTest`
+| Task | Command |
+| --- | --- |
+| Build the Android debug APK | `./gradlew :androidApp:assembleDebug` |
+| Start the Compose desktop app | `./gradlew :desktopApp:run` |
+| Start Desktop with hot reload | `./gradlew :desktopApp:hotRun --auto` |
 
----
+To run local AI, follow the [Python service instructions](desktopApp/service/README.md).
 
-Learn more about [Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html)…
+## Running tests
 
-### Android playground
+Run the [integration checks](PROGRESS.md#verification-at-the-merge) for Mesh, the apps and the desktop service. For shared code, use the following Gradle tasks.
+
+- Android host tests `./gradlew :shared:testAndroidHostTest`
+- JVM tests `./gradlew :shared:jvmTest`
+
+## Android playground
 
 Select **playground** in Android Studio and run it on an emulator or phone.
 Alternatively, run `./gradlew :playground:installDebug` and open **Ripple Playground**.
@@ -44,7 +42,7 @@ Disconnect to switch peers. **Ask mock AI** works even while disconnected.
 Everything runs in memory. Trust checks use a list of IDs, delivery uses a local queue
 and AI replies are scripted. Use sample data only.
 
-### Reusable test data
+## Reusable test data
 
 [Samples and fakes](testing/src/commonMain/kotlin/com/example/ripple/testing/Fakes.kt)
 implement the [shared contracts](shared/src/commonMain/kotlin/com/example/ripple/shared/Services.kt).

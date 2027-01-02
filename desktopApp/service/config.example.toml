@@ -1,0 +1,47 @@
+# Copy to config.toml to override settings. Relative paths use the service directory.
+model = "qwen2.5:7b-instruct"
+ollama_url = "http://127.0.0.1:11434"
+model_timeout_s = 120
+health_timeout_s = 3
+health_interval_s = 10
+num_ctx = 4096
+num_predict = 400
+keep_alive = -1
+history_exchanges = 6
+prompt_reserve = 296
+instructions = "Give short, helpful answers."
+benchmark_file = "benchmark.txt"
+
+workers = 1
+waiting = 20
+per_sender = 2
+retention_s = 86400
+reply_bytes = 3500
+subject_chars = 40
+outbox_entries = 200
+outbox_bytes = 1048576
+write_timeout_s = 30
+
+providers = ["ddgs", "searxng"]
+# Set to your own SearXNG instance with JSON output enabled.
+searxng = ""
+search_timeout_s = 10
+search_results = 5
+cache_ttl_s = 600
+cache_entries = 128
+title_chars = 100
+snippet_chars = 240
+url_chars = 200
+
+helper = "../helper/ripple_nearby.exe"
+# Set the assigned desktop ID in hex before starting Nearby. This does not prove identity.
+node_id = ""
+pair_timeout_s = 30
+retry_max_s = 30
+retry_reset_s = 60
+
+state_dir = "state"
+log_bytes = 1000000
+log_backups = 3
+activity_lines = 250
+refresh_ms = 400

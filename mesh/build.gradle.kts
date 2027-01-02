@@ -22,6 +22,9 @@ kotlin {
     }
 
     sourceSets {
+        jvmMain.dependencies {
+            implementation("org.xerial:sqlite-jdbc:3.53.2.1")
+        }
         commonMain.dependencies {
             implementation(project(":shared"))
         }

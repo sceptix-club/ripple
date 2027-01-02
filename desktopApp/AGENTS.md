@@ -145,7 +145,7 @@ Phones  <-- Nearby -->  Any phone near the PC  <-- Nearby -->  PC [Nearby helper
 
 - First, with Wi-Fi off: the helper builds, connects to an Android phone, sends bytes both ways and reconnects after going out of range. Otherwise use section 11.
 - Unit tests: codec, encryption, deduplication, queue limits, reply cutting.
-- Fake helper and fake Ollama: question in, `ACK` and reply out.
+- Verify the helper and local Ollama on real devices with an authenticated question, `ACK` and reply.
 - Real hardware: a phone two hops away asks and gets the answer.
 - Several phones connected at once: the question is answered once.
 - All nearby phones leave during generation, one returns: the answer still arrives.

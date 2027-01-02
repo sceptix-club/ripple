@@ -12,6 +12,7 @@ kotlin {
 }
 
 dependencies {
+    debugImplementation("com.google.android.gms:play-services-nearby:19.5.1")
     implementation(project(":shared"))
     implementation(project(":mesh"))
     implementation(project(":security"))

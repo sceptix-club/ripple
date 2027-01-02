@@ -1,0 +1,20 @@
+What makes a network a mesh?
+Explain a queue with an example.
+Compute 17 times 23.
+Translate hello into Hindi.
+Name three renewable energy sources.
+Explain evaporation.
+Write a Python palindrome check.
+What is a database transaction?
+Explain an ACK.
+Compare TCP and UDP.
+Define latency.
+Explain recursion.
+Summarize photosynthesis.
+How many minutes in 2.5 hours?
+What is a prime number?
+Explain UTF-8.
+Why does ice float?
+Name two sorting algorithms.
+Write a haiku about rain.
+What is a local language model?
