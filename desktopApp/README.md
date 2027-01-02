@@ -80,32 +80,6 @@ agreed certificate, Noise session, Nearby verification and receipt contracts
 before deployment. The current Android app can't negotiate this trial on
 its own. Android's AI contact must use the enrolled desktop PeerID.
 
-## Handoff for the person merging the team branches
-
-The desktop application boundary is local Python code in `ripple/service.py`.
-The integration test `test_merger_handoff_without_trial_keys` uses it without
-the experimental codec. No external plaintext listener is exposed.
-
-1. In the final app wiring, create `Service(config, db, Assistant(config))`
-   with a dedicated SQLite connection on the asyncio thread. Run
-   `service.run()` as a supervised task. Keep the trial database separate.
-2. After Security verifies and decrypts a message for this node, call
-   `service.accept(sender_id, DATA, message_id, utf8_bytes)`. Both IDs
-   are 16 bytes. Only a true result authorizes a receipt from Mesh.
-   Duplicates return true without scheduling another generation.
-3. Read `service.pending_replies()` on startup, on reconnect and as new
-   work completes. Each reply has a destination, stable message ID, UTF-8
-   body and Unix expiry. Seal the body with Security and submit to Mesh.
-   Keep the original message ID on retries and let Mesh manage wire attempts.
-4. Only after an authenticated receipt from the destination, call
-   `service.accept(destination, ACK, message_id, b"")`. Queue acceptance
-   and link transfer success do not constitute delivery.
-
-The final adapter between Kotlin and Python depends on the merged services.
-Do not deploy `--trial` as the production identity layer. Check the peer ID,
-authenticated header fields, handshake, receipt format and expiry semantics
-against the final Mesh and Security contracts before enabling student traffic.
-
 ## Data and overload behavior
 
 SQLite message bodies use AES-GCM with a separate local key. Windows uses
@@ -128,8 +102,8 @@ At either hard limit, admission is refused without an ACK so a sender can
 retry. Tune `per_minute` and `outbox_limit` using the club's traffic tests.
 Trial ACKs release their slots at the original packet deadline. Upgrading
 discards legacy ACKs that lack a verifiable deadline and preserves pending
-answers. Deduplication still lasts 24 hours. The integrated app owns its
-receipts independently. The trial retries pending replies after 15, 30 and
+answers. Deduplication still lasts 24 hours.
+The trial retries pending replies after 15, 30 and
 60 second intervals and replays in batches on reconnect. A crash during
 inference can repeat computation, but the final reply and job removal commit
 together. History retains up to six exchanges for at most 24 hours.

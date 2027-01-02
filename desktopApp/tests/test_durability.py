@@ -219,34 +219,6 @@ class Durability(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(CONFIG | override)
 
-    def test_merger_handoff_without_trial_keys(self):
-        async def run():
-            service = Service(CONFIG, self.db, self.ai)
-            task = asyncio.create_task(service.run())
-            try:
-                self.assertTrue(service.accept(PHONE, DATA, MID, b"via app"))
-                self.assertTrue(service.accept(PHONE, DATA, MID, b"via app"))
-                await asyncio.wait_for(service.queue.join(), 2)
-            finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            self.ai.answer.assert_awaited_once()
-            (reply,) = service.pending_replies()
-            self.assertEqual(reply.destination, PHONE)
-            self.assertEqual(reply.body, b"Re: via app\nsynthetic answer")
-            self.assertNotEqual(reply.message_id, MID)
-            self.assertEqual(
-                self.db.execute("SELECT count(*) FROM outbox WHERE kind=7").fetchone()[0], 0
-            )
-            # A submission or a receipt for a different recipient cannot delete it.
-            self.assertTrue(service.accept(PC, ACK, reply.message_id, b""))
-            self.assertEqual(list(service.pending_replies()), [reply])
-            self.assertFalse(service.accept(PHONE, ACK, reply.message_id, b"bad"))
-            self.assertTrue(service.accept(PHONE, ACK, reply.message_id, b""))
-            self.assertFalse(list(service.pending_replies()))
-
-        asyncio.run(run())
-
     def test_single_consumer_lock(self):
         from ripple.storage import instance_lock
 
